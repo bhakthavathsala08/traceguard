@@ -1,0 +1,91 @@
+{
+  "functionName": "binary_search",
+  "originalCode": "def binary_search(arr, target):\n    left, right = 0, len(arr) - 1\n    while left <= right:\n        mid = (left + right) // 2\n        if arr[mid] == target:\n            return mid\n        elif arr[mid] < target:\n            left = mid + 1\n        else:\n            right = mid - 1\n    return -1",
+  "inputs": [
+    { "id": "in_normal", "category": "normal", "args": [[1, 3, 5, 7, 9], 7], "label": "arr=[1, 3, 5, 7, 9], target=7" },
+    { "id": "in_boundary", "category": "boundary", "args": [[1, 3, 5, 7, 9], 9], "label": "arr=[1, 3, 5, 7, 9], target=9" },
+    { "id": "in_edge", "category": "edge", "args": [[42], 42], "label": "arr=[42], target=42" },
+    { "id": "in_min", "category": "min", "args": [[], 5], "label": "arr=[], target=5" }
+  ],
+  "topMutants": [
+    {
+      "id": "mut_1",
+      "mutationClass": "BOUNDARY_SHIFT",
+      "outcome": "SELECTIVE_FAILURE",
+      "lineNumber": 3,
+      "originalLine": "    while left <= right:",
+      "mutatedLine": "    while left < right:",
+      "mutatedCode": "def binary_search(arr, target):\n    left, right = 0, len(arr) - 1\n    while left < right:\n        mid = (left + right) // 2\n        if arr[mid] == target:\n            return mid\n        elif arr[mid] < target:\n            left = mid + 1\n        else:\n            right = mid - 1\n    return -1",
+      "passingInputIds": ["in_normal", "in_min"],
+      "failingInputId": "in_edge",
+      "originalTrace": [
+        { "step": 1, "line": 2, "locals": { "left": "0", "right": "0" } },
+        { "step": 2, "line": 3, "locals": { "left": "0", "right": "0" } },
+        { "step": 3, "line": 4, "locals": { "left": "0", "right": "0", "mid": "0" } },
+        { "step": 4, "line": 6, "locals": { "left": "0", "right": "0", "mid": "0" } }
+      ],
+      "mutatedTrace": [
+        { "step": 1, "line": 2, "locals": { "left": "0", "right": "0" } },
+        { "step": 2, "line": 3, "locals": { "left": "0", "right": "0" } },
+        { "step": 3, "line": 11, "locals": { "left": "0", "right": "0" } }
+      ],
+      "firstDivergence": {
+        "step": 3,
+        "line": 3,
+        "originalLocals": { "left": "0", "right": "0", "mid": "0" },
+        "mutatedLocals": { "left": "0", "right": "0" },
+        "summary": "Loop exits immediately when left == right (0 < 0 is False), skipping the single-element check and returning -1 instead of 0."
+      }
+    }
+  ],
+  "probes": {
+    "probe1": {
+      "type": "FAILURE_MODE",
+      "mutantId": "mut_1",
+      "prompt": "If line 3 is changed from `while left <= right:` to `while left < right:`, what happens on input `arr=[42], target=42`?",
+      "codeSnippet": "while left < right:",
+      "diffLine": 3,
+      "testInput": { "id": "in_edge", "category": "edge", "args": [[42], 42], "label": "arr=[42], target=42" },
+      "options": [
+        { "id": "opt_wrong_return", "label": "Returns wrong value (-1 instead of 0)" },
+        { "id": "opt_crash", "label": "Raises an IndexError" },
+        { "id": "opt_loop", "label": "Runs into an infinite loop" },
+        { "id": "opt_same", "label": "No change — still returns 0" }
+      ],
+      "correctOptionId": "opt_wrong_return"
+    },
+    "probe2": {
+      "type": "INPUT_SENSITIVITY",
+      "mutantId": "mut_1",
+      "prompt": "With line 3 mutated to `while left < right:`, which input exposes the bug?",
+      "codeSnippet": "while left < right:",
+      "diffLine": 3,
+      "candidateInputs": [
+        { "id": "in_normal", "category": "normal", "args": [[1, 3, 5, 7, 9], 7], "label": "arr=[1, 3, 5, 7, 9], target=7" },
+        { "id": "in_min", "category": "min", "args": [[], 5], "label": "arr=[], target=5" },
+        { "id": "in_edge", "category": "edge", "args": [[42], 42], "label": "arr=[42], target=42" }
+      ],
+      "correctInputId": "in_edge"
+    },
+    "probe3": {
+      "type": "EXPLANATION",
+      "mutantId": "mut_1",
+      "prompt": "In one sentence, explain why `while left < right:` breaks when `arr=[42], target=42`.",
+      "failingInput": { "id": "in_edge", "category": "edge", "args": [[42], 42], "label": "arr=[42], target=42" },
+      "firstDivergence": {
+        "step": 3,
+        "line": 3,
+        "originalLocals": { "left": "0", "right": "0", "mid": "0" },
+        "mutatedLocals": { "left": "0", "right": "0" },
+        "summary": "Loop exits immediately when left == right (0 < 0 is False), skipping the single-element check and returning -1 instead of 0."
+      }
+    }
+  },
+  "telemetry": {
+    "mutantsGenerated": 14,
+    "mutantsFiltered": 11,
+    "mutantsKept": 3,
+    "executionMs": 142,
+    "sandboxStatus": "OK"
+  }
+}
