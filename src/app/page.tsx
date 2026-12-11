@@ -5,10 +5,8 @@ import {
   ShieldCheck,
   Play,
   Loader2,
-  Cpu,
   CheckCircle2,
   AlertTriangle,
-  Terminal,
 } from "lucide-react";
 import CodeEditor from "@/components/student/CodeEditor";
 import ModeToggle, { WorkspaceMode } from "@/components/student/ModeToggle";
@@ -21,6 +19,7 @@ import VivaWizard, {
 } from "@/components/student/VivaWizard";
 import IntegrityPanel from "@/components/student/IntegrityPanel";
 import WorkflowStepper from "@/components/student/WorkflowStepper";
+import JudgeDashboard from "@/components/judge/JudgeDashboard";
 import { DEMO_ALGORITHMS } from "@/lib/demoAlgorithms";
 import { pyodideClient } from "@/lib/pyodideClient";
 import { runAnalysisPipeline } from "@/lib/pipeline";
@@ -116,6 +115,8 @@ export default function Home() {
   const [gradingStatus, setGradingStatus] = useState<
     "idle" | "grading" | "done" | "error"
   >("idle");
+  const [tabSwitches, setTabSwitches] = useState(0);
+  const [windowBlurs, setWindowBlurs] = useState(0);
   const [analysis, setAnalysis] = useState<MockAnalysisResult>({
     status: "idle",
     isMock: false,
@@ -130,6 +131,28 @@ export default function Home() {
       .catch(() => setWasmReady(false));
   }, []);
 
+  useEffect(() => {
+    if (analysis.status !== "success") return;
+
+    const handleVisibility = () => {
+      if (document.hidden) {
+        setTabSwitches((prev) => prev + 1);
+      }
+    };
+
+    const handleBlur = () => {
+      setWindowBlurs((prev) => prev + 1);
+    };
+
+    document.addEventListener("visibilitychange", handleVisibility);
+    window.addEventListener("blur", handleBlur);
+
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibility);
+      window.removeEventListener("blur", handleBlur);
+    };
+  }, [analysis.status]);
+
   const currentAlgo =
     DEMO_ALGORITHMS.find((a) => a.id === selectedId) ?? DEMO_ALGORITHMS[0];
 
@@ -137,6 +160,8 @@ export default function Home() {
     setVivaResponses([]);
     setVivaGrade(null);
     setGradingStatus("idle");
+    setTabSwitches(0);
+    setWindowBlurs(0);
   };
 
   const handleAlgorithmChange = (id: string) => {
@@ -271,6 +296,8 @@ export default function Home() {
         : 2
       : 1;
 
+  const topMutant = liveAnalysis?.mutants?.[0];
+
   return (
     <main className="min-h-screen bg-zinc-950 text-zinc-100">
       {/* Top Navigation Bar */}
@@ -377,83 +404,28 @@ export default function Home() {
             <CodeEditor value={code} onChange={setCode} />
           </section>
 
-          {/* Right Column: Mutation Diff, Viva Probes, Scorecard & Judge X-Ray */}
+          {/* Right Column: Mutation Diff, Viva Probes, Scorecard & Judge Dashboard */}
           <div className="space-y-6 lg:col-span-6">
             <AnalysisPanel originalCode={code} analysis={analysis} />
 
-            {/* Judge X-Ray View */}
-            {mode === "judge" && liveAnalysis && (
-              <section className="space-y-4 rounded-xl border border-zinc-800/90 bg-zinc-900/50 p-5 shadow-lg shadow-black/25">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <Cpu className="h-4 w-4 text-emerald-400" />
-                    <h2 className="text-sm font-semibold text-zinc-100">
-                      Judge X-Ray Telemetry
-                    </h2>
-                  </div>
-                  <span className="rounded-md border border-zinc-800 bg-zinc-950 px-2 py-0.5 font-mono text-[11px] text-zinc-400">
-                    {liveAnalysis.func_name}()
-                  </span>
-                </div>
-
-                {/* Scannable KPI Cards */}
-                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-                  <div className="rounded-lg border border-zinc-800/80 bg-zinc-950/80 p-3">
-                    <p className="text-[11px] text-zinc-500">Generated</p>
-                    <p className="mt-1 font-mono text-lg font-semibold text-zinc-100">
-                      {liveAnalysis.telemetry.total_generated}
-                    </p>
-                  </div>
-                  <div className="rounded-lg border border-zinc-800/80 bg-zinc-950/80 p-3">
-                    <p className="text-[11px] text-zinc-500">Dead Filtered</p>
-                    <p className="mt-1 font-mono text-lg font-semibold text-zinc-300">
-                      {liveAnalysis.telemetry.filtered_dead}
-                    </p>
-                  </div>
-                  <div className="rounded-lg border border-zinc-800/80 bg-zinc-950/80 p-3">
-                    <p className="text-[11px] text-zinc-500">Infinite Loop</p>
-                    <p className="mt-1 font-mono text-lg font-semibold text-amber-300">
-                      {liveAnalysis.telemetry.filtered_infinite}
-                    </p>
-                  </div>
-                  <div className="rounded-lg border border-emerald-500/20 bg-emerald-500/5 p-3">
-                    <p className="text-[11px] text-emerald-400/80">
-                      Surviving Kept
-                    </p>
-                    <p className="mt-1 font-mono text-lg font-semibold text-emerald-300">
-                      {liveAnalysis.telemetry.kept}
-                    </p>
-                  </div>
-                </div>
-
-                {vivaGrade && (
-                  <div className="space-y-1.5 rounded-lg border border-zinc-800 bg-zinc-950/80 p-3.5 text-xs">
-                    <div className="flex items-center justify-between">
-                      <span className="font-medium text-zinc-200">
-                        Student Viva Verdict
-                      </span>
-                      <span
-                        className={`rounded-md border px-2 py-0.5 font-semibold ${verdictBadgeClass}`}
-                      >
-                        {vivaGrade.verdict}
-                      </span>
-                    </div>
-                    <p className="leading-relaxed text-zinc-400">
-                      {vivaGrade.feedback}
-                    </p>
-                  </div>
-                )}
-
-                <div className="space-y-1.5">
-                  <div className="flex items-center gap-1.5 text-[11px] font-medium text-zinc-400">
-                    <Terminal className="h-3.5 w-3.5" />
-                    Top Mutant Payload
-                  </div>
-                  <pre className="max-h-72 overflow-auto rounded-lg border border-zinc-800 bg-zinc-950 p-3.5 font-mono text-xs text-zinc-300">
-                    {JSON.stringify(liveAnalysis.mutants[0], null, 2)}
-                  </pre>
-                </div>
-              </section>
+            {/* Judge Mode Dashboard */}
+            {mode === "judge" && liveAnalysis && topMutant && (
+              <JudgeDashboard
+                sourceCode={code}
+                selectedMutant={{
+               ...topMutant,
+               first_divergence:
+               (topMutant.first_divergence as unknown as Record<string, unknown>) ??
+               undefined,
+               }}
+                generatedCount={liveAnalysis.telemetry.total_generated}
+                deadCount={liveAnalysis.telemetry.filtered_dead}
+                infiniteCount={liveAnalysis.telemetry.filtered_infinite}
+                keptCount={liveAnalysis.telemetry.kept}
+                latencyMs={latencyMs ?? 0}
+                tabSwitches={tabSwitches}
+                windowBlurs={windowBlurs}
+              />
             )}
 
             {/* Student Viva Flow */}
