@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import CodeEditor from "@/components/student/CodeEditor";
 import ModeToggle, { WorkspaceMode } from "@/components/student/ModeToggle";
 import AnalysisPanel, {
@@ -9,57 +9,76 @@ import AnalysisPanel, {
 import VivaWizard, { VivaProbe } from "@/components/student/VivaWizard";
 import IntegrityPanel from "@/components/student/IntegrityPanel";
 import { DEMO_ALGORITHMS } from "@/lib/demoAlgorithms";
+import { pyodideClient } from "@/lib/pyodideClient";
+import { runAnalysisPipeline } from "@/lib/pipeline";
+import type { MutantRecord, TraceAnalysisResult } from "@/types/traceguard";
 
-const MOCK_PROBES: VivaProbe[] = [
-  {
-    id: "probe-1",
-    question:
-      "In the mutated version, how does changing the boundary or condition affect the return value on edge-case inputs?",
-  },
-  {
-    id: "probe-2",
-    question:
-      "Which intermediate variable diverges first between the original trace and the mutated trace?",
-  },
-  {
-    id: "probe-3",
-    question:
-      "Give one concrete input where the original code succeeds and the mutated code fails.",
-  },
-];
+function buildMutatedCode(
+  code: string,
+  lineNo: number,
+  mutatedLine: string
+): string {
+  const lines = code.split("\n");
+  const idx = lineNo - 1;
+  if (idx >= 0 && idx < lines.length) {
+    const indent = lines[idx].match(/^(\s*)/)?.[1] ?? "";
+    lines[idx] = `${indent}${mutatedLine}`;
+  }
+  return lines.join("\n");
+}
 
-function createMockMutation(code: string): {
-  mutatedCode: string;
-  mutationSummary: string;
-} {
-  if (code.includes("<=")) {
-    return {
-      mutatedCode: code.replace("<=", "<"),
-      mutationSummary: "Boundary operator mutated from '<=' to '<' on loop/condition.",
-    };
-  }
-  if (code.includes("==")) {
-    return {
-      mutatedCode: code.replace("==", "!="),
-      mutationSummary: "Equality check mutated from '==' to '!='.",
-    };
-  }
-  return {
-    mutatedCode: code.replace("return ", "return None # mutated: "),
-    mutationSummary: "Return statement mutated to return None.",
-  };
+function buildLiveProbes(mutant: MutantRecord): VivaProbe[] {
+  const passingSample = mutant.passing_inputs?.[0];
+  const div = mutant.first_divergence;
+
+  return [
+    {
+      id: `${mutant.mutant_id}-p1`,
+      question: passingSample
+        ? `Line ${mutant.line_no} was mutated from \`${mutant.original_line}\` to \`${mutant.mutated_line}\`. Why does input ${passingSample} still pass while ${mutant.failing_input} fails?`
+        : `Line ${mutant.line_no} was mutated from \`${mutant.original_line}\` to \`${mutant.mutated_line}\`. Explain how this change breaks execution on input ${mutant.failing_input}.`,
+    },
+    {
+      id: `${mutant.mutant_id}-p2`,
+      question: div
+        ? `At execution step ${div.step} (line ${div.line_no}), the original and mutated traces diverge. Which local variable or branch changes first, and why?`
+        : `Trace the mutated function step-by-step on ${mutant.failing_input}. Which variable or control-flow decision diverges first from your original code?`,
+    },
+    {
+      id: `${mutant.mutant_id}-p3`,
+      question: mutant.error_type
+        ? `On input ${mutant.failing_input}, your original code returns ${mutant.original_return}, whereas the mutant raises ${mutant.error_type}. What invariant in your original code prevented this failure?`
+        : `On input ${mutant.failing_input}, your original code returns ${mutant.original_return}, while the mutant returns ${mutant.mutated_return}. How would you fix or defend line ${mutant.line_no}?`,
+    },
+  ];
 }
 
 export default function Home() {
   const [selectedId, setSelectedId] = useState(DEMO_ALGORITHMS[0].id);
   const [code, setCode] = useState(DEMO_ALGORITHMS[0].code);
   const [mode, setMode] = useState<WorkspaceMode>("student");
+  const [wasmReady, setWasmReady] = useState(false);
+  const [inputSource, setInputSource] = useState<"API" | "FALLBACK" | null>(
+    null
+  );
+  const [latencyMs, setLatencyMs] = useState<number | null>(null);
+  const [liveAnalysis, setLiveAnalysis] = useState<TraceAnalysisResult | null>(
+    null
+  );
+  const [probes, setProbes] = useState<VivaProbe[]>([]);
   const [analysis, setAnalysis] = useState<MockAnalysisResult>({
     status: "idle",
-    isMock: true,
+    isMock: false,
     mutatedCode: "",
     mutationSummary: "",
   });
+
+  useEffect(() => {
+    pyodideClient
+      .warmup()
+      .then(() => setWasmReady(true))
+      .catch(() => setWasmReady(false));
+  }, []);
 
   const currentAlgo =
     DEMO_ALGORITHMS.find((a) => a.id === selectedId) ?? DEMO_ALGORITHMS[0];
@@ -69,20 +88,24 @@ export default function Home() {
     const next = DEMO_ALGORITHMS.find((a) => a.id === id);
     if (next) {
       setCode(next.code);
+      setLiveAnalysis(null);
+      setProbes([]);
+      setInputSource(null);
+      setLatencyMs(null);
       setAnalysis({
         status: "idle",
-        isMock: true,
+        isMock: false,
         mutatedCode: "",
         mutationSummary: "",
       });
     }
   };
 
-  const handleAnalyze = () => {
+  const handleAnalyze = async () => {
     if (!code.trim()) {
       setAnalysis({
         status: "error",
-        isMock: true,
+        isMock: false,
         mutatedCode: "",
         mutationSummary: "",
         errorMessage: "Please enter Python code before running analysis.",
@@ -92,20 +115,58 @@ export default function Home() {
 
     setAnalysis({
       status: "loading",
-      isMock: true,
+      isMock: false,
       mutatedCode: "",
       mutationSummary: "",
     });
 
-    setTimeout(() => {
-      const { mutatedCode, mutationSummary } = createMockMutation(code);
+    const out = await runAnalysisPipeline(code, 2000);
+    setInputSource(out.inputSource);
+    setLatencyMs(out.latencyMs);
+
+    if (out.status !== "OK" || !out.result) {
+      setLiveAnalysis(null);
+      setProbes([]);
       setAnalysis({
-        status: "success",
-        isMock: true,
-        mutatedCode,
-        mutationSummary,
+        status: "error",
+        isMock: false,
+        mutatedCode: "",
+        mutationSummary: "",
+        errorMessage: out.error || "Analysis failed in sandbox.",
       });
-    }, 500);
+      return;
+    }
+
+    const topMutant = out.result.mutants?.[0];
+    if (!topMutant) {
+      setLiveAnalysis(out.result);
+      setProbes([]);
+      setAnalysis({
+        status: "error",
+        isMock: false,
+        mutatedCode: "",
+        mutationSummary: "",
+        errorMessage:
+          "No surviving behavioral mutants found for this function. Try adding a loop or conditional branch.",
+      });
+      return;
+    }
+
+    const mutatedCode = buildMutatedCode(
+      code,
+      topMutant.line_no,
+      topMutant.mutated_line
+    );
+    const mutationSummary = `[${topMutant.operator} • ${topMutant.outcome_class}] Line ${topMutant.line_no}: \`${topMutant.original_line}\` → \`${topMutant.mutated_line}\` (fails on ${topMutant.failing_input}, ${out.latencyMs}ms via ${out.inputSource}).`;
+
+    setLiveAnalysis(out.result);
+    setProbes(buildLiveProbes(topMutant));
+    setAnalysis({
+      status: "success",
+      isMock: false,
+      mutatedCode,
+      mutationSummary,
+    });
   };
 
   return (
@@ -115,14 +176,24 @@ export default function Home() {
           <div>
             <h1 className="text-xl font-semibold tracking-tight">TraceGuard</h1>
             <p className="text-sm text-zinc-400">
-              {mode === "student" ? "Student Workspace" : "Judge View (Preview)"}
+              {mode === "student" ? "Student Workspace" : "Judge X-Ray View"}
             </p>
           </div>
 
           <div className="flex items-center gap-3">
             <ModeToggle mode={mode} onChange={setMode} />
-            <span className="rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-xs text-amber-300">
-              Demo Mode
+            <span
+              className={`rounded-md border px-2.5 py-1 text-xs ${
+                wasmReady
+                  ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+                  : "border-amber-500/30 bg-amber-500/10 text-amber-300"
+              }`}
+            >
+              {wasmReady
+                ? inputSource
+                  ? `Live WASM • ${inputSource}${latencyMs ? ` (${latencyMs}ms)` : ""}`
+                  : "Live WASM Ready"
+                : "Warming WASM..."}
             </span>
           </div>
         </header>
@@ -167,10 +238,29 @@ export default function Home() {
 
         <AnalysisPanel originalCode={code} analysis={analysis} />
 
-        {analysis.status === "success" && (
+        {mode === "judge" && liveAnalysis && (
+          <section className="rounded-lg border border-zinc-800 bg-zinc-900/60 p-4 space-y-2">
+            <div className="flex items-center justify-between text-xs text-zinc-400">
+              <span className="font-semibold text-emerald-400">
+                Judge X-Ray Telemetry ({liveAnalysis.func_name})
+              </span>
+              <span>
+                Generated: {liveAnalysis.telemetry.total_generated} • Dead:{" "}
+                {liveAnalysis.telemetry.filtered_dead} • Infinite:{" "}
+                {liveAnalysis.telemetry.filtered_infinite} • Kept:{" "}
+                {liveAnalysis.telemetry.kept}
+              </span>
+            </div>
+            <pre className="max-h-72 overflow-auto rounded bg-zinc-950 p-3 text-xs text-zinc-300">
+              {JSON.stringify(liveAnalysis.mutants[0], null, 2)}
+            </pre>
+          </section>
+        )}
+
+        {mode === "student" && analysis.status === "success" && (
           <>
             <VivaWizard
-              probes={MOCK_PROBES}
+              probes={probes}
               onComplete={(responses) => {
                 console.log("Viva completed:", responses);
               }}

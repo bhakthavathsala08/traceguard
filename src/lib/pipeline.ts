@@ -1,11 +1,11 @@
 import { pyodideClient, type CandidateInput } from "@/lib/pyodideClient";
-import type { TraceGuardAnalysis } from "@/types/traceguard";
+import type { TraceAnalysisResult } from "@/types/traceguard";
 
 export interface PipelineOutput {
   status: "OK" | "TIMEOUT_KILLED" | "ERROR";
   latencyMs: number;
   inputSource: "API" | "FALLBACK";
-  result?: TraceGuardAnalysis;
+  result?: TraceAnalysisResult;
   error?: string;
 }
 
@@ -124,7 +124,7 @@ export async function runAnalysisPipeline(
     };
   }
 
-  const parsed = workerRes.data as TraceGuardAnalysis & { error?: string };
+  const parsed = workerRes.data as TraceAnalysisResult;
   if (parsed.error) {
     return {
       status: "ERROR",
