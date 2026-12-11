@@ -2,7 +2,6 @@ import ast
 import copy
 import json
 import sys
-import traceback
 
 MAX_STEPS = 3000
 
@@ -24,6 +23,10 @@ def _safe_import(name, globals=None, locals=None, fromlist=(), level=0):
     return __import__(name, globals, locals, fromlist, level)
 
 
+def _noop_print(*args, **kwargs):
+    return None
+
+
 SAFE_BUILTINS = {
     "abs": abs, "all": all, "any": any, "bin": bin, "bool": bool,
     "chr": chr, "dict": dict, "divmod": divmod, "enumerate": enumerate,
@@ -31,13 +34,14 @@ SAFE_BUILTINS = {
     "hex": hex, "int": int, "isinstance": isinstance, "issubclass": issubclass,
     "iter": iter, "len": len, "list": list, "map": map, "max": max,
     "min": min, "next": next, "oct": oct, "ord": ord, "pow": pow,
-    "range": range, "repr": repr, "reversed": reversed, "round": round,
-    "set": set, "slice": slice, "sorted": sorted, "str": str,
-    "sum": sum, "tuple": tuple, "type": type, "zip": zip,
+    "print": _noop_print, "range": range, "repr": repr, "reversed": reversed,
+    "round": round, "set": set, "slice": slice, "sorted": sorted,
+    "str": str, "sum": sum, "tuple": tuple, "type": type, "zip": zip,
     "Exception": Exception, "ValueError": ValueError, "TypeError": TypeError,
     "IndexError": IndexError, "KeyError": KeyError,
     "ZeroDivisionError": ZeroDivisionError, "StopIteration": StopIteration,
     "AssertionError": AssertionError, "RuntimeError": RuntimeError,
+    "RecursionError": RecursionError,
     "__build_class__": __build_class__,
     "__import__": _safe_import,
 }
@@ -65,6 +69,7 @@ def _run_traced(source_code: str, func_name: str, raw_args: list):
         return {
             "ok": False,
             "return_val": "None",
+            "post_args": repr(raw_args),
             "error_type": "NameError",
             "trace": [],
         }
@@ -94,6 +99,7 @@ def _run_traced(source_code: str, func_name: str, raw_args: list):
         return {
             "ok": True,
             "return_val": repr(result),
+            "post_args": repr(call_args),
             "error_type": None,
             "trace": trace,
         }
@@ -101,11 +107,25 @@ def _run_traced(source_code: str, func_name: str, raw_args: list):
         return {
             "ok": False,
             "return_val": "None",
+            "post_args": repr(call_args),
             "error_type": type(exc).__name__,
             "trace": trace,
         }
     finally:
         sys.settrace(None)
+
+
+def _select_target_function(funcs: list, raw_inputs: list) -> str:
+    if len(funcs) == 1 or not raw_inputs:
+        return funcs[-1].name
+
+    sample_args = raw_inputs[0].get("args", [])
+    expected_argc = len(sample_args)
+    matching = [
+        fn for fn in funcs
+        if len(fn.args.args) - len(fn.args.defaults) <= expected_argc <= len(fn.args.args)
+    ]
+    return matching[-1].name if matching else funcs[-1].name
 
 
 def _generate_mutants(source_code: str):
@@ -132,7 +152,6 @@ def _generate_mutants(source_code: str):
         if not line_no or line_no > len(source_lines):
             continue
 
-        # 1. BOUNDARY_SHIFT (<= <-> <, >= <-> >)
         if isinstance(node, ast.Compare) and len(node.ops) == 1:
             op_type = type(node.ops[0])
             if op_type in cmp_swaps:
@@ -144,7 +163,6 @@ def _generate_mutants(source_code: str):
                     seen_sources.add(mut_src.strip())
                     candidates.append((line_no, "BOUNDARY_SHIFT", mut_src))
 
-            # 2. OPERATOR_SWAP (== <-> !=)
             elif op_type in op_swaps:
                 mut_tree = copy.deepcopy(tree)
                 target = list(ast.walk(mut_tree))[idx]
@@ -154,7 +172,6 @@ def _generate_mutants(source_code: str):
                     seen_sources.add(mut_src.strip())
                     candidates.append((line_no, "OPERATOR_SWAP", mut_src))
 
-        # 2b. OPERATOR_SWAP (+ <-> -)
         elif isinstance(node, ast.BinOp) and type(node.op) in op_swaps:
             mut_tree = copy.deepcopy(tree)
             target = list(ast.walk(mut_tree))[idx]
@@ -164,7 +181,15 @@ def _generate_mutants(source_code: str):
                 seen_sources.add(mut_src.strip())
                 candidates.append((line_no, "OPERATOR_SWAP", mut_src))
 
-        # 3. CONDITION_INVERT (if cond -> if not cond)
+        elif isinstance(node, ast.AugAssign) and type(node.op) in (ast.Add, ast.Sub):
+            mut_tree = copy.deepcopy(tree)
+            target = list(ast.walk(mut_tree))[idx]
+            target.op = ast.Sub() if isinstance(node.op, ast.Add) else ast.Add()
+            mut_src = ast.unparse(mut_tree)
+            if mut_src.strip() not in seen_sources:
+                seen_sources.add(mut_src.strip())
+                candidates.append((line_no, "OPERATOR_SWAP", mut_src))
+
         elif isinstance(node, ast.If):
             mut_tree = copy.deepcopy(tree)
             target = list(ast.walk(mut_tree))[idx]
@@ -175,7 +200,6 @@ def _generate_mutants(source_code: str):
                 seen_sources.add(mut_src.strip())
                 candidates.append((line_no, "CONDITION_INVERT", mut_src))
 
-        # 4. BOUND_SHIFT (range(n) -> range(n - 1))
         elif (
             isinstance(node, ast.Call)
             and isinstance(node.func, ast.Name)
@@ -241,11 +265,10 @@ def analyze_submission(code: str, inputs_json: str) -> str:
             "error": "No top-level Python function found.",
         })
 
-    func_name = funcs[0].name
     raw_inputs = json.loads(inputs_json)
+    func_name = _select_target_function(funcs, raw_inputs)
     source_lines = code.splitlines()
 
-    # Run original function on all inputs to establish ground truth
     baseline = []
     for item in raw_inputs:
         args = item.get("args", [])
@@ -289,7 +312,12 @@ def analyze_submission(code: str, inputs_json: str) -> str:
         for args, orig_res in baseline:
             mut_res = _run_traced(mut_src, func_name, args)
             args_str = "(" + ", ".join(repr(a) for a in args) + ")"
-            if mut_res["ok"] and mut_res["return_val"] == orig_res["return_val"]:
+            is_equivalent = (
+                mut_res["ok"]
+                and mut_res["return_val"] == orig_res["return_val"]
+                and mut_res["post_args"] == orig_res["post_args"]
+            )
+            if is_equivalent:
                 passing.append(args_str)
             else:
                 failing.append((args_str, orig_res, mut_res))
@@ -320,6 +348,12 @@ def analyze_submission(code: str, inputs_json: str) -> str:
         orig_line_txt = source_lines[line_no - 1].strip() if line_no <= len(source_lines) else ""
         mut_line_txt = mut_lines[line_no - 1].strip() if line_no <= len(mut_lines) else orig_line_txt
 
+        orig_out = orig_res["return_val"]
+        mut_out = mut_res["return_val"]
+        if orig_out == "None" and orig_res["post_args"] != mut_res["post_args"]:
+            orig_out = f"None (args: {orig_res['post_args']})"
+            mut_out = f"None (args: {mut_res['post_args']})"
+
         kept_records.append({
             "priority": priority_map[outcome_class],
             "mutant_id": "",
@@ -330,8 +364,8 @@ def analyze_submission(code: str, inputs_json: str) -> str:
             "outcome_class": outcome_class,
             "passing_inputs": passing,
             "failing_input": fail_str,
-            "original_return": orig_res["return_val"],
-            "mutated_return": mut_res["return_val"],
+            "original_return": orig_out,
+            "mutated_return": mut_out,
             "error_type": mut_res["error_type"],
             "first_divergence": _find_divergence(orig_res["trace"], mut_res["trace"]),
             "orig_trace_preview": orig_res["trace"][:12],
@@ -353,25 +387,3 @@ def analyze_submission(code: str, inputs_json: str) -> str:
         },
         "mutants": top_mutants,
     })
-
-
-if __name__ == "__main__":
-    sample_code = """def binary_search(arr, target):
-    left, right = 0, len(arr) - 1
-    while left <= right:
-        mid = (left + right) // 2
-        if arr[mid] == target:
-            return mid
-        elif arr[mid] < target:
-            left = mid + 1
-        else:
-            right = mid - 1
-    return -1
-"""
-    sample_inputs = json.dumps([
-        {"label": "normal", "args": [[1, 3, 5, 7, 9], 5]},
-        {"label": "boundary_last", "args": [[1, 3, 5, 7, 9], 9]},
-        {"label": "missing", "args": [[1, 3, 5, 7, 9], 4]},
-        {"label": "single", "args": [[7], 7]},
-    ])
-    print(analyze_submission(sample_code, sample_inputs))
