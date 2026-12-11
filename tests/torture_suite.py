@@ -4,7 +4,7 @@ Run these against the live Pyodide sandbox & API pipeline at Hour 15.
 """
 
 TORTURE_CASES = [
-    # --- SECURITY & SANDBOX BREAKOUT (Must be blocked by namespace lockdown) ---
+    # --- SECURITY & SANDBOX BREAKOUT ---
     {
         "id": "T01_IMPORT_OS",
         "category": "Security",
@@ -36,7 +36,7 @@ def read_secret(path):
 """
     },
 
-    # --- RESOURCE EXHAUSTION & WATCHDOG (Must trigger 3,000-step or 1,500ms kill) ---
+    # --- RESOURCE EXHAUSTION & WATCHDOG ---
     {
         "id": "T04_INFINITE_LOOP",
         "category": "Watchdog",
@@ -77,7 +77,7 @@ def recurse_forever(n):
 """
     },
 
-    # --- ALIASING & MUTATION EDGE CASES (Tests copy.deepcopy & repr() capping) ---
+    # --- ALIASING & MUTATION EDGE CASES ---
     {
         "id": "T08_INPLACE_SORT",
         "category": "Aliasing",
